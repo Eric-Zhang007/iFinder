@@ -1,17 +1,28 @@
 import numpy as np
 import sys
 import os
-import torch
+from typing import Any
+
+try:
+    import torch  # type: ignore
+except Exception:
+    torch = None
 from .calib_types import CalibResult
 from autopilot_vqa.utils.logging import get_logger
 
 class GeoCalibRunner:
     def __init__(self, model_path: str = None, device: str = "cuda", extra: dict = None):
         self.logger = get_logger()
-        self.device = torch.device(device if torch.cuda.is_available() else "cpu")
+        self.device = "cpu"
+        if torch is not None:
+            self.device = torch.device(device if torch.cuda.is_available() else "cpu")
         self.model_path = model_path
         self._available = False
-        self.model = None
+        self.model: Any = None
+
+        if torch is None:
+            self.logger.warning("Torch is not installed. GeoCalibRunner disabled.")
+            return
 
         current_dir = os.path.dirname(os.path.abspath(__file__))
         geocalib_path = os.path.abspath(os.path.join(current_dir, "../../GeoCalib"))
@@ -23,7 +34,7 @@ class GeoCalibRunner:
             from geocalib import GeoCalib
             self.model = GeoCalib()
             if self.model_path and os.path.exists(self.model_path):
-                state_dict = torch.load(self.model_path, map_path=self.device)
+                state_dict = torch.load(self.model_path, map_location=self.device)
                 self.model.load_state_dict(state_dict)
             self.model.to(self.device)
             self.model.eval()

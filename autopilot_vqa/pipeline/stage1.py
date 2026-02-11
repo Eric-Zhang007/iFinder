@@ -107,6 +107,45 @@ class Stage1Pipeline:
                     out.append(cv2.imread(p))
             return out
 
+        def _read_frame(path: Optional[str]) -> Optional[np.ndarray]:
+            if path is None:
+                return None
+            import cv2
+            return cv2.imread(path)
+
+        def _collect_step2_indices(total: int, temporal_events: list, pad: int = 1) -> list[int]:
+            if total <= 0:
+                return []
+            chosen = {0, max(0, total // 2), max(0, total - 1)}
+            for ev in temporal_events:
+                s = int(np.clip(getattr(ev, "start_frame", 0), 0, total - 1))
+                p = int(np.clip(getattr(ev, "peak_frame", s), 0, total - 1))
+                e = int(np.clip(getattr(ev, "end_frame", p), 0, total - 1))
+                if s > e:
+                    s, e = e, s
+
+                # Use temporal event window anchors and nearby frames.
+                for x in (s, p, e):
+                    for y in range(max(0, x - pad), min(total, x + pad + 1)):
+                        chosen.add(y)
+
+                # Ensure the whole event window contributes keyframes.
+                if e > s:
+                    span = np.linspace(s, e, num=min(5, e - s + 1)).round().astype(int).tolist()
+                    chosen.update(span)
+            return sorted(chosen)
+
+        def _resample_with_limit(indices: list[int], total: int, max_n: int) -> list[int]:
+            if total <= 0:
+                return []
+            if max_n <= 0:
+                return []
+            uniq = sorted(set(i for i in indices if 0 <= i < total))
+            if len(uniq) <= max_n:
+                return uniq
+            pick = np.linspace(0, len(uniq) - 1, max_n).round().astype(int).tolist()
+            return [uniq[i] for i in sorted(set(pick))]
+
         def _merge_static_context(outputs: List[dict]) -> dict:
             keys = ["weather", "lighting", "time_of_day", "road_type", "visibility"]
             merged = {}
@@ -155,6 +194,8 @@ class Stage1Pipeline:
         calib_cfg = self.config.get("calib", {})
         und_cfg = self.config.get("undistort", {})
         enable_cache = bool(und_cfg.get("enable_cache", True))
+        runtime_cfg = self.config.get("runtime", {})
+        keep_in_mem = bool(runtime_cfg.get("keep_frames_in_memory", False))
 
         sample_count = int(calib_cfg.get("sample_count", 20))
         min_sample = int(calib_cfg.get("min_sample_count", 8))
@@ -227,7 +268,6 @@ class Stage1Pipeline:
         self.logger.info("Undistorting frames...")
         out_ext = str(und_cfg.get("output_format", "jpg"))
         out_quality = int(und_cfg.get("jpeg_quality", 95))
-        keep_in_mem = bool(droid_runner.is_available() or vid_vlm_runner.is_available())
         for i, frame in enumerate(tqdm(reader.get_all_frames_generator(), total=total_frames)):
             if i >= total_frames:
                 break
@@ -251,8 +291,13 @@ class Stage1Pipeline:
         if droid_runner.is_available():
             frames_for_slam = undistorted_frames_mem
             if all(f is None for f in frames_for_slam):
-                frames_for_slam = _read_frames_by_paths(undistorted_paths)
-            poses_T_w_c = droid_runner.estimate_poses(frames_for_slam, new_K)
+                if hasattr(droid_runner, "estimate_poses_from_paths"):
+                    poses_T_w_c = droid_runner.estimate_poses_from_paths(undistorted_paths, new_K)
+                else:
+                    frames_for_slam = _read_frames_by_paths(undistorted_paths)
+                    poses_T_w_c = droid_runner.estimate_poses(frames_for_slam, new_K)
+            else:
+                poses_T_w_c = droid_runner.estimate_poses(frames_for_slam, new_K)
         else:
             poses_T_w_c = [None] * total_frames
         
@@ -281,33 +326,49 @@ class Stage1Pipeline:
         step2_timer = Timer()
         step2_timer.start()
 
-        scan_indices = {0, max(0, total_frames // 2), max(0, total_frames - 1)}
-        for e in events:
-            if 0 <= e.peak_frame < total_frames:
-                scan_indices.add(int(e.peak_frame))
-        scan_indices = sorted(scan_indices)
+        scan_indices = _collect_step2_indices(total_frames, events, pad=1)
+        frame_cache: Dict[int, Optional[np.ndarray]] = {}
+
+        def _get_frame(idx: int) -> Optional[np.ndarray]:
+            if idx in frame_cache:
+                return frame_cache[idx]
+            frame = undistorted_frames_mem[idx]
+            if frame is None:
+                frame = _read_frame(undistorted_paths[idx])
+            frame_cache[idx] = frame
+            return frame
 
         img_outputs = []
         for idx in scan_indices:
-            frame = undistorted_frames_mem[idx]
-            if frame is None and undistorted_paths[idx] is not None:
-                import cv2
-                frame = cv2.imread(undistorted_paths[idx])
-            img_outputs.append(img_vlm_runner.infer(frame))
+            img_outputs.append(img_vlm_runner.infer(_get_frame(idx)))
 
         vid_output = None
         if vid_vlm_runner.is_available():
-            # provide a light sampled sequence to video VLM
-            vid_idx = _sample_indices(total_frames, 24, 8, 40)
+            scene_cfg = self.config.get("scene", {}).get("video_vlm", {})
+            min_frames = int(scene_cfg.get("min_frames", 2))
+            max_frames = int(scene_cfg.get("max_frames", 40))
+            min_frames = max(2, min_frames)
+            max_frames = max(min_frames, max_frames)
+
+            # Keep lightweight sampling while forcing inclusion of temporal windows.
+            vid_idx = set(_sample_indices(total_frames, 24, min_frames, max_frames))
+            vid_idx.update(scan_indices)
+            vid_idx = _resample_with_limit(list(vid_idx), total_frames, max_frames)
             vid_frames = []
             for idx in vid_idx:
-                fr = undistorted_frames_mem[idx]
-                if fr is None and undistorted_paths[idx] is not None:
-                    import cv2
-                    fr = cv2.imread(undistorted_paths[idx])
+                fr = _get_frame(idx)
                 if fr is not None:
                     vid_frames.append(fr)
-            vid_output = vid_vlm_runner.infer(vid_frames, float(reader.fps))
+            if len(vid_frames) >= min_frames:
+                vid_output = vid_vlm_runner.infer(vid_frames, float(reader.fps))
+            else:
+                vid_output = {
+                    "event_description": {
+                        "summary": {"value": "unknown", "confidence": 0.0},
+                        "key_entities": [],
+                        "notes": f"Insufficient frames for video VLM: {len(vid_frames)} < {min_frames}",
+                    }
+                }
         else:
             vid_output = vid_vlm_runner.infer([], float(reader.fps))
 
@@ -316,7 +377,11 @@ class Stage1Pipeline:
             "event_description": _merge_event_desc(img_outputs, vid_output),
             "vlm_runtime": {
                 "image_vlm": {"available": bool(img_vlm_runner.is_available()), "frames_used": scan_indices},
-                "video_vlm": {"available": bool(vid_vlm_runner.is_available())}
+                "video_vlm": {
+                    "available": bool(vid_vlm_runner.is_available()),
+                    "frames_used_count": int(len(vid_frames)) if vid_vlm_runner.is_available() else 0,
+                    "called": bool(vid_vlm_runner.is_available() and len(vid_frames) >= min_frames) if vid_vlm_runner.is_available() else False
+                }
             }
         }
 

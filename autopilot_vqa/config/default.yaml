@@ -28,8 +28,57 @@ temporal_grounding:
   high_th: 2.0
   low_th: 1.0
 
+scene:
+  video_vlm:
+    min_frames: 2
+    max_frames: 40
+
+runtime:
+  keep_frames_in_memory: false
+
 uncertainty:
   weights:
     calibration: 0.3
     scene: 0.2
     ego: 0.5
+
+stage2:
+  random_seed: 12345
+  use_undistorted_frames_if_available: true
+  perception:
+    backend: "dummy"
+    dino:
+      model_path: null
+      device: "cuda"
+      dtype: "fp16"
+      allow_fallback_to_dummy: true
+  depth:
+    backend: "none"
+    deimv2:
+      model_path: null
+      device: "cuda"
+      dtype: "fp16"
+  sampling:
+    use_stage1_events: true
+    base_stride: 5
+    max_frames: 200
+    include_neighbors: true
+    neighbor_radius: 2
+  detection:
+    max_objects_per_frame: 50
+  tracking:
+    iou_threshold: 0.3
+  lane:
+    lane_count_dummy: 3
+  hazards:
+    topk: 5
+    score_weights:
+      distance_decrease: 0.5
+      in_ego_lane: 0.3
+      yaw_towards_center: 0.2
+  uncertainty:
+    weights:
+      detection: 0.25
+      tracking: 0.25
+      depth: 0.25
+      lane: 0.25
