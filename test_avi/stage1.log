@@ -1,0 +1,8 @@
+[2026-01-27 21:21:13] [INFO] Starting Stage 1 Pipeline
+[2026-01-27 21:21:15] [INFO] GeoCalib model loaded successfully.
+[2026-01-27 21:21:15] [INFO] Step 1: Calibration
+[2026-01-27 21:21:47] [INFO] Saved calibration cache: ./test_avi\cache\9ff9fa320a78670ca11485d2596328a6.npz
+[2026-01-27 21:21:47] [INFO] Undistorting frames...
+[2026-01-27 21:21:51] [INFO] Step 3: Ego Motion
+[2026-01-27 21:21:51] [INFO] Step 2: Scene Understanding
+[2026-01-27 21:21:51] [INFO] Pipeline finished.

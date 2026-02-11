@@ -1,0 +1,35 @@
+# Default configuration file
+calib:
+  sample_count: 20
+  min_sample_count: 8
+  max_sample_count: 40
+  fallback_fov_deg: 60.0
+
+undistort:
+  output_format: "jpg"
+  jpeg_quality: 95
+  enable_cache: true
+
+ego:
+  pose_convention: "T_w_c"
+  yaw_axis: "y"
+  turn_yaw_rate_threshold_rps: 0.15
+  moving_speed_threshold_rsu: 0.02
+  smoothing:
+    window: 5
+  jump:
+    max_translation_rsu: 1.0
+    max_yaw_rad: 1.2
+
+temporal_grounding:
+  w1_jerk: 0.4
+  w2_yaw_rate: 0.3
+  w3_speed_drop: 0.3
+  high_th: 2.0
+  low_th: 1.0
+
+uncertainty:
+  weights:
+    calibration: 0.3
+    scene: 0.2
+    ego: 0.5
